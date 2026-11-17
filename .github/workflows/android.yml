@@ -55,6 +55,7 @@ jobs:
         with:
           name: dairy-diary-apk
           path: android/app/build/outputs/apk/release/app-release.apk
+          retention-days: 7
   # Only this small job can write to the repo (create the Release); it runs no npm/gradle code.
   publish:
     needs: build
