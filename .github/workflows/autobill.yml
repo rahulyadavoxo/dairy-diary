@@ -13,6 +13,9 @@ on:
 permissions:
   contents: read
   id-token: write
+  # keepalive below: re-enabling the workflow through the API resets GitHub's 60-day
+  # "no repo activity" timer that switches scheduled workflows off in public repos.
+  actions: write
 concurrency:
   group: autobill
   cancel-in-progress: false
@@ -24,6 +27,18 @@ jobs:
       WIF: ${{ vars.GCP_WIF_PROVIDER || 'projects/1037020881724/locations/global/workloadIdentityPools/github/providers/dairy-diary' }}
       SA_EMAIL: firebase-adminsdk-fbsvc@project-c9157c64-e3e6-4b08-89f.iam.gserviceaccount.com
     steps:
+      # fix-money2 D: GitHub disables scheduled workflows of a public repo after 60 days without
+      # repo activity. Once a day (the 03:xx UTC ticks) this marks the workflow enabled through the
+      # API - no commit. The app also warns when settings/main.autoBill.cronAt gets older than a day.
+      - name: Keepalive (daily)
+        if: github.event_name == 'schedule'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(date -u +%H)" = "03" ]; then
+            gh api -X PUT "repos/${{ github.repository }}/actions/workflows/autobill.yml/enable" && echo "keepalive ok"
+          fi
       - name: Skip when no login is set up yet
         id: chk
         env:
