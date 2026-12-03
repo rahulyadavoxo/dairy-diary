@@ -8,7 +8,7 @@ import { saveFeedback } from '../feedback.js';
 import { useLang } from '../i18n.js';
 import { saveEntries, deleteEntry } from '../db.js';
 import { toMilli } from '../billing.js';
-import { normaliseEntry, usualMorning, usualEvening } from '../entry.js';
+import { normaliseEntry, usualMorning, usualEvening, pastRateSnapshot } from '../entry.js';
 import { addDays, dmy, fmtQty, istParts, timeHM, todayISO } from '../format.js';
 import PaneerGrams from '../components/PaneerGrams.jsx';
 import { pushBackHandler } from '../backStack.js';
@@ -109,7 +109,7 @@ export default function DayEditor({ fb, customers, days, pendingDays = {}, setti
     return normaliseEntry(c, { ...r, half: morningOnly ? 'morning' : null }, st);
   };
 
-  ctx.current = { date, displayName, byId, settings, saved };
+  ctx.current = { date, displayName, byId, settings, saved, days };
 
   const flush = () => {
     clearTimeout(timer.current);
@@ -117,14 +117,27 @@ export default function DayEditor({ fb, customers, days, pendingDays = {}, setti
     const rows = dirty.current;
     const ids = Object.keys(rows);
     if (!ids.length) return;
-    const out = {};
-    ids.forEach((id) => {
-      if (map[id]) out[id] = normalise(map[id], rows[id], st);
-    });
     const base = {};
     ids.forEach((id) => {
       base[id] = id in bases.current ? bases.current[id] : ctx.current.saved[id];
       delete bases.current[id];
+    });
+    const out = {};
+    const today = todayISO();
+    ids.forEach((id) => {
+      if (!map[id]) return;
+      let r = rows[id];
+      // A NEW entry on a past day is billed at the rate of that time (the customer's nearby
+      // entries), not today's rate (a rate raised since then used to reprice old days).
+      if (!base[id] && d < today) {
+        const snap = pastRateSnapshot(map[id], ctx.current.days, d, today);
+        r = {
+          ...r,
+          milkRatePaise: r.milkRatePaise > 0 ? r.milkRatePaise : snap.milkRatePaise,
+          paneerRatePaise: r.paneerRatePaise > 0 ? r.paneerRatePaise : snap.paneerRatePaise,
+        };
+      }
+      out[id] = normalise(map[id], r, st);
     });
     dirty.current = {};
     saveEntries(fb, d, out, who, base);
