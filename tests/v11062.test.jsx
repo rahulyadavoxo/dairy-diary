@@ -167,8 +167,12 @@ describe('auto-bill runner (GitHub cron)', () => {
     expect(s.doneMonth).toBeUndefined();
     expect(s.lastRun.error).toMatch(/^190/);
     globalThis.fetch = vi.fn(async () => ({ ok: true, json: async () => ({ messages: [{ id: 'm' }] }) }));
-    await runAll(db, { now, log: () => {} });
-    expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+    // fix-money2 B: with the SAME connection the next 15-min tick does nothing (no reload of the
+    // whole dairy); the run resumes after ~6 h (one token check first) or after a reconnect.
+    await runAll(db, { now: new Date(now.getTime() + 15 * 60000), log: () => {} });
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+    await runAll(db, { now: new Date(now.getTime() + 6 * 3600000 + 60000), log: () => {} });
+    expect(globalThis.fetch).toHaveBeenCalledTimes(3); // token check + 2 bills
     expect(db.store.get('farms/F/settings/main').autoBill.doneMonth).toBe('2026-11');
   });
   it('nothing is sent before the day/time', async () => {
