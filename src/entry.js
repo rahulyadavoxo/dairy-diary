@@ -68,6 +68,8 @@ export function entryComplete(en, c) {
   if (!en) return false;
   if (emptyHalf(en)) return false;
   if (!en.half) return true;
+  // an evening already recorded wins over a stale 'morning' flag (offline morning save landing late)
+  if (en.half === 'morning' && !en.skip && (Number(en.milkEveningL) || 0) > 0) return true;
   if (c && !takesTwice(c)) return (Number(en.milkMorningL) || 0) + (Number(en.milkEveningL) || 0) + (Number(en.milkL) || 0) > 0;
   return false;
 }
@@ -100,15 +102,58 @@ export function withLastDay(c, days, date) {
     if (m + e > 0) {
       // a morning-only day (evening never filled): keep the profile evening
       const eve = en.half === 'morning' && e === 0 ? undefined : e;
-      return { ...c, usualMorningL: m, usualEveningL: eve === undefined ? c.usualEveningL : eve, usualL: undefined };
+      return { ...c, usualMorningL: m, usualEveningL: eve === undefined ? usualEvening(c) : eve, usualL: undefined };
     }
     // A total-only last day: keep the profile's morning/evening split if it adds up to the same.
     if (tot > 0) {
-      const pm = Number(c.usualMorningL) || 0, pe = Number(c.usualEveningL) || 0;
+      // helpers: an old profile with only usualL counts as half morning, half evening
+      const pm = usualMorning(c), pe = usualEvening(c);
       if (pm + pe > 0 && Math.abs(pm + pe - tot) < 0.001) return c;
       if (pm + pe > 0) { const mm = Math.round((tot * pm) / (pm + pe) * 1000) / 1000; return { ...c, usualMorningL: mm, usualEveningL: Math.round((tot - mm) * 1000) / 1000, usualL: undefined }; }
       return { ...c, usualMorningL: tot, usualEveningL: 0, usualL: undefined };
     }
   }
   return c;
+}
+
+const okRate = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0;
+
+/** Rate snapshot for a NEW entry on a PAST date (Edit old records, calendar, import): the rate this
+    customer was billed at around that day, not today's rate. Per kind (milk / paneer):
+    the customer's nearest earlier entry with a rate, else the nearest entry in the same month,
+    else the customer's rate history (customer.rateHistory: [{ from: 'YYYY-MM-DD', milkRatePaise?,
+    paneerRatePaise? }], if the doc keeps one), else null = the current rate (normaliseEntry's fallback).
+    Today or later: always null (today's rate is right). */
+export function pastRateSnapshot(c, days, date, today) {
+  const out = { milkRatePaise: null, paneerRatePaise: null };
+  if (!c || !date || !today || date >= today) return out;
+  const keys = Object.keys(days || {}).sort();
+  const entryOf = (d) => days[d] && days[d].entries && days[d].entries[c.id];
+  const pick = (field) => {
+    // 1) nearest earlier day
+    for (let i = keys.length - 1; i >= 0; i--) {
+      const d = keys[i];
+      if (d >= date) continue;
+      const en = entryOf(d);
+      if (en && okRate(en[field])) return en[field];
+    }
+    // 2) nearest later day in the same month
+    const month = date.slice(0, 7);
+    for (const d of keys) {
+      if (d <= date || d.slice(0, 7) !== month) continue;
+      const en = entryOf(d);
+      if (en && okRate(en[field])) return en[field];
+    }
+    // 3) rate history on the customer doc (latest change on or before the date)
+    if (Array.isArray(c.rateHistory)) {
+      const h = c.rateHistory
+        .filter((r) => r && typeof r.from === 'string' && r.from <= date && okRate(r[field]))
+        .sort((a, b) => (a.from < b.from ? 1 : -1))[0];
+      if (h) return h[field];
+    }
+    return null;
+  };
+  out.milkRatePaise = pick('milkRatePaise');
+  out.paneerRatePaise = pick('paneerRatePaise');
+  return out;
 }
