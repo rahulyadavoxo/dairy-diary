@@ -234,6 +234,37 @@ export function markHandSent(fb, billMonth, customerId) {
   return log(fsMod.setDoc(fdoc(fb, 'waRuns', billMonth), { manual: { [customerId]: Date.now() } }, { merge: true }));
 }
 
+/** fix-money2 A: the auto-bill server's run log for `billMonth` (waRuns/{month}: sent, uncertain,
+ *  manual...), live, so the hand sender skips customers the server already sent. One doc read per
+ *  open (+ one per server update). cb(null) when there is no Firestore (tests / not set up). */
+export function watchWaRun(fb, billMonth, cb, onErr = () => {}) {
+  const fsMod = fb && fb.fsMod;
+  if (!fsMod || !fb.farmId || !fb.db) {
+    cb(null);
+    return () => {};
+  }
+  let ref;
+  try {
+    ref = fdoc(fb, 'waRuns', billMonth);
+  } catch (e) {
+    onErr(e);
+    return () => {};
+  }
+  const data = (snap) => (snap && (typeof snap.exists === 'function' ? snap.exists() : snap.exists) ? snap.data() : {}) || {};
+  if (typeof fsMod.onSnapshot === 'function') {
+    return fsMod.onSnapshot(ref, (snap) => cb(data(snap)), (e) => onErr(e));
+  }
+  if (typeof fsMod.getDoc !== 'function') {
+    cb(null);
+    return () => {};
+  }
+  let live = true;
+  Promise.resolve(fsMod.getDoc(ref)).then((snap) => live && cb(data(snap)), (e) => live && onErr(e));
+  return () => {
+    live = false;
+  };
+}
+
 export function saveCustomer(fb, id, data) {
   const { fsMod } = fb;
   const { doc, setDoc } = fsMod;
