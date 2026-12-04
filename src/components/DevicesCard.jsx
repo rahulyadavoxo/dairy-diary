@@ -72,7 +72,8 @@ export default function DevicesCard({ fb, farm, farmId, uid, online, now: nowPro
   };
 
   const closeCode = () => {
-    if (pairing && !usedBy && left > 0) cancelPairingCode(fb, pairing.code);
+    // Unused codes (also expired ones) are deleted: nothing stays behind in pairingCodes.
+    if (pairing && !usedBy) cancelPairingCode(fb, pairing.code);
     setPairing(null);
   };
 
@@ -152,7 +153,12 @@ export default function DevicesCard({ fb, farm, farmId, uid, online, now: nowPro
         </button>
       )}
 
-      {pairing ? (
+      {!owner ? (
+        // Only the owner's phone can add phones (the rules refuse codes from other phones).
+        <p className="muted small" data-testid="add-phone-owner-only">
+          🔒 {t('ownerOnlyChange')}
+        </p>
+      ) : pairing ? (
         <div className="pairing" data-testid="pairing">
           {usedBy ? (
             <p className="ok">
@@ -186,7 +192,7 @@ export default function DevicesCard({ fb, farm, farmId, uid, online, now: nowPro
           {busy ? t('loading') : '➕ ' + t('addPhone')}
         </button>
       )}
-      {!online && <p className="muted small">{t('joinNeedsInternet')}</p>}
+      {owner && !online && <p className="muted small">{t('joinNeedsInternet')}</p>}
       {err && <p className="error" role="alert">{err}</p>}
 
       {!owner && me && (

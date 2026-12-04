@@ -20,6 +20,9 @@ const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '
 
 export default function Settings({ fb, user, settings, displayName, setDisplayName, online, farm, farmId, customers = [], days = {}, histOk = true }) {
   const { t, lang, setLang } = useLang();
+  // Rates, the UPI ID and auto-bill decide where money goes and how much: only the owner's phone
+  // (farmId == its uid) may change them. The Firestore rules refuse them from helper phones too.
+  const isOwnerPhone = !!user && user.uid === farmId;
   const [f, setF] = useState({ milkRate: '', paneerRate: '', farmName: '', phone: '', upiId: '' });
   const [name, setName] = useState(displayName || '');
   const [msg, setMsg] = useState('');
@@ -173,11 +176,11 @@ export default function Settings({ fb, user, settings, displayName, setDisplayNa
   // Nothing changed -> a white "✓ Saved" button; any change -> the green "Save" (user, 15 Oct 2026).
   const norm = (v) => paiseToInput(toPaise(v)); // "60.50" -> "60.5"
   const dirty =
-    norm(f.milkRate) !== paiseToInput(settings.milkRatePaise) ||
-    norm(f.paneerRate) !== paiseToInput(settings.paneerRatePaise) ||
+    (isOwnerPhone && norm(f.milkRate) !== paiseToInput(settings.milkRatePaise)) ||
+    (isOwnerPhone && norm(f.paneerRate) !== paiseToInput(settings.paneerRatePaise)) ||
     f.farmName !== (settings.farmName || '') ||
     f.phone !== (settings.phone || '') ||
-    f.upiId !== (settings.upiId || '') ||
+    (isOwnerPhone && f.upiId !== (settings.upiId || '')) ||
     (name.trim() !== '' && name.trim() !== displayName);
 
   const save = (e) => {
@@ -187,11 +190,12 @@ export default function Settings({ fb, user, settings, displayName, setDisplayNa
     const mr0 = toPaise(f.milkRate);
     const pr0 = toPaise(f.paneerRate);
     const sensitive =
-      (mr0 !== null && mr0 > 0 && mr0 !== settings.milkRatePaise) ||
-      (pr0 !== null && pr0 > 0 && pr0 !== settings.paneerRatePaise) ||
-      f.upiId.trim() !== (settings.upiId || '');
+      isOwnerPhone &&
+      ((mr0 !== null && mr0 > 0 && mr0 !== settings.milkRatePaise) ||
+        (pr0 !== null && pr0 > 0 && pr0 !== settings.paneerRatePaise) ||
+        f.upiId.trim() !== (settings.upiId || ''));
     // A rate change waits for old history (asked before the PIN, so the PIN is not typed for nothing).
-    if (rateBlocked(mr0, pr0)) return;
+    if (isOwnerPhone && rateBlocked(mr0, pr0)) return;
     if (sensitive && !(f.upiId.trim() && !validUpiId(f.upiId.trim()))) return gate.ask(t('pinForSettings'), doSave);
     doSave();
   };
@@ -208,10 +212,11 @@ export default function Settings({ fb, user, settings, displayName, setDisplayNa
   };
 
   const doSave = () => {
-    if (rateBlocked(toPaise(f.milkRate), toPaise(f.paneerRate))) return;
+    if (isOwnerPhone && rateBlocked(toPaise(f.milkRate), toPaise(f.paneerRate))) return;
     // A blank (or invalid) rate box keeps the old rate instead of silently saving ₹0.
-    const upiRaw = f.upiId.trim();
-    if (upiRaw && !validUpiId(upiRaw)) {
+    // Helper phones never send the money keys (their boxes are locked and the rules refuse them).
+    const upiRaw = isOwnerPhone ? f.upiId.trim() : settings.upiId || '';
+    if (isOwnerPhone && upiRaw && !validUpiId(upiRaw)) {
       setMsg(t('upiInvalid'));
       setTimeout(() => setMsg(''), 2500);
       saveFeedback(false);
@@ -226,8 +231,8 @@ export default function Settings({ fb, user, settings, displayName, setDisplayNa
     put('farmName', f.farmName.trim(), settings.farmName || '');
     put('phone', f.phone.trim(), settings.phone || '');
     put('upiId', upiRaw, settings.upiId || '');
-    const mr = toPaise(f.milkRate);
-    const pr = toPaise(f.paneerRate);
+    const mr = isOwnerPhone ? toPaise(f.milkRate) : null;
+    const pr = isOwnerPhone ? toPaise(f.paneerRate) : null;
     const mrOk = mr !== null && mr > 0;
     const prOk = pr !== null && pr > 0;
     if (mrOk && mr !== settings.milkRatePaise) data.milkRatePaise = mr;
@@ -267,13 +272,19 @@ export default function Settings({ fb, user, settings, displayName, setDisplayNa
       <form onSubmit={save} style={{ display: 'contents' }} noValidate>
       <label>
         {t('milkRate')}
-        <input type="number" inputMode="decimal" min="0" step="any" value={f.milkRate} onChange={set('milkRate')} />
+        <input type="number" inputMode="decimal" min="0" step="any" value={f.milkRate} onChange={set('milkRate')} disabled={!isOwnerPhone} data-testid="milk-rate" />
       </label>
       <label>
         {t('paneerRate')}
-        <input type="number" inputMode="decimal" min="0" step="any" value={f.paneerRate} onChange={set('paneerRate')} />
+        <input type="number" inputMode="decimal" min="0" step="any" value={f.paneerRate} onChange={set('paneerRate')} disabled={!isOwnerPhone} data-testid="paneer-rate" />
       </label>
-      <p className="muted small">{t('rateNote')}</p>
+      {isOwnerPhone ? (
+        <p className="muted small">{t('rateNote')}</p>
+      ) : (
+        <p className="muted small" data-testid="rates-owner-only">
+          🔒 {t('ownerOnlyChange')}
+        </p>
+      )}
       <label>
         {t('farmName')}
         <input value={f.farmName} onChange={set('farmName')} />
@@ -284,9 +295,15 @@ export default function Settings({ fb, user, settings, displayName, setDisplayNa
       </label>
       <label>
         {t('upiId')}
-        <input value={f.upiId} onChange={set('upiId')} placeholder="name@okaxis" autoCapitalize="none" autoCorrect="off" spellCheck={false} />
+        <input value={f.upiId} onChange={set('upiId')} placeholder="name@okaxis" autoCapitalize="none" autoCorrect="off" spellCheck={false} disabled={!isOwnerPhone} data-testid="upi-id" />
       </label>
-      <p className="muted small">{t('upiIdHint')}</p>
+      {isOwnerPhone ? (
+        <p className="muted small">{t('upiIdHint')}</p>
+      ) : (
+        <p className="muted small" data-testid="upi-owner-only">
+          🔒 {t('ownerOnlyChange')}
+        </p>
+      )}
       <label>
         {t('myName')}
         <input value={name} onChange={(e) => setName(e.target.value)} />
@@ -377,7 +394,7 @@ export default function Settings({ fb, user, settings, displayName, setDisplayNa
         </button>
       </form>
 
-      <AutoBillCard fb={fb} settings={settings} isOwner={!!user && user.uid === farmId} />
+      <AutoBillCard fb={fb} settings={settings} isOwner={isOwnerPhone} />
       <ShareAppCard />
 
       <div className="card">
@@ -488,7 +505,7 @@ export function AutoBillCard({ fb, settings, isOwner = true, waApi = WA_API }) {
 
   const save = (e) => {
     e.preventDefault();
-    if (!dirty) return;
+    if (!dirty || !isOwner) return;
     const day = Math.min(28, Math.max(1, Math.round(Number(f.day) || 1)));
     const time = /^\d{2}:\d{2}$/.test(f.time) ? f.time : '09:00';
     // Only these three: connected/display/lastRun belong to the server (merge keeps them).
@@ -556,13 +573,13 @@ export function AutoBillCard({ fb, settings, isOwner = true, waApi = WA_API }) {
         </p>
         <p className="muted small">{t('autoBillHint')}</p>
         <div className="lbl" style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-          <input type="checkbox" id="dd-autobill-on" data-testid="autobill-on" checked={f.enabled} onChange={(e) => setF({ ...f, enabled: e.target.checked })} />
-          <span onClick={() => setF({ ...f, enabled: !f.enabled })}>{t('autoBillOn')}</span>
+          <input type="checkbox" id="dd-autobill-on" data-testid="autobill-on" checked={f.enabled} disabled={!isOwner} onChange={(e) => setF({ ...f, enabled: e.target.checked })} />
+          <span onClick={() => isOwner && setF({ ...f, enabled: !f.enabled })}>{t('autoBillOn')}</span>
         </div>
         <div className="form-inline">
           <div className="lbl small">
             {t('autoBillDay')}
-            <select data-testid="autobill-day" value={f.day} onChange={(e) => setF({ ...f, day: Number(e.target.value) })}>
+            <select data-testid="autobill-day" value={f.day} disabled={!isOwner} onChange={(e) => setF({ ...f, day: Number(e.target.value) })}>
               {Array.from({ length: 28 }, (_, i) => i + 1).map((d) => (
                 <option key={d} value={d}>
                   {d}
@@ -572,13 +589,19 @@ export function AutoBillCard({ fb, settings, isOwner = true, waApi = WA_API }) {
           </div>
           <div className="lbl small">
             {t('autoBillTime')}
-            <input type="time" data-testid="autobill-time" value={f.time} onChange={(e) => setF({ ...f, time: e.target.value })} />
+            <input type="time" data-testid="autobill-time" value={f.time} disabled={!isOwner} onChange={(e) => setF({ ...f, time: e.target.value })} />
           </div>
         </div>
         {f.enabled && !cur.connected && <p className="muted small">{t('autoBillPending')}</p>}
-        <button type="submit" className={'btn small ' + (dirty ? 'primary' : 'saved-btn')} data-testid="autobill-save">
-          {dirty ? t('autoBillSave') : '✓ ' + t('savedState')}
-        </button>
+        {isOwner ? (
+          <button type="submit" className={'btn small ' + (dirty ? 'primary' : 'saved-btn')} data-testid="autobill-save">
+            {dirty ? t('autoBillSave') : '✓ ' + t('savedState')}
+          </button>
+        ) : (
+          <p className="muted small" data-testid="autobill-owner-only">
+            🔒 {t('ownerOnlyChange')}
+          </p>
+        )}
       </form>
 
       <hr className="sep" />

@@ -2,8 +2,9 @@
 //
 //   farms/{farmId}            { ownerUid, name, createdAt, devices: { [uid]: { name, addedAt, addedBy, code? } } }
 //                             farmId == ownerUid (owner's email/password account).
-//   pairingCodes/{code}       { farmId, createdBy, createdAt, used, usedBy?, usedAt? }
-//                             6 digits, valid 10 minutes after createdAt (server time), single use.
+//   pairingCodes/{code}       { farmId, createdBy, createdAt, used }
+//                             6 digits, valid 10 minutes after createdAt (server time), single use:
+//                             joining deletes it. Only the owner's phone makes codes.
 //
 // The pure helpers below are unit-tested (tests/devices.test.js); the Firestore rules in
 // firestore.rules enforce the same constraints server-side (tests/rules/*.test.js).
@@ -197,7 +198,7 @@ export function cancelPairingCode(fb, code) {
   return fb.fsMod.deleteDoc(fb.fsMod.doc(fb.db, 'pairingCodes', code)).catch((e) => console.error('[pairing]', e));
 }
 
-/** New phone: look up the code, then atomically add itself to the farm and consume the code. */
+/** New phone: look up the code, then atomically add itself to the farm and delete the code. */
 export async function joinFarm(fb, uid, codeInput, deviceName, nowMs = Date.now()) {
   const code = normalizeCode(codeInput);
   if (!code) throw new PairingError('invalidCode');
@@ -209,7 +210,10 @@ export async function joinFarm(fb, uid, codeInput, deviceName, nowMs = Date.now(
   try {
     snap = await getDoc(codeRef);
   } catch (e) {
-    throw new PairingError(classify(e) === 'network' ? 'network' : 'notFound', e);
+    // The rules let anyone read a code only while it is unused and unexpired (a missing code
+    // still reads as "not found"), so a denied read means the code exists but is used/expired.
+    const r = classify(e);
+    throw new PairingError(r === 'network' ? 'network' : /permission-denied/.test((e && e.code) || '') ? 'expired' : 'notFound', e);
   }
   const data = snap.exists() ? snap.data() : null;
   const st = codeStatus(data, nowMs);
@@ -217,7 +221,9 @@ export async function joinFarm(fb, uid, codeInput, deviceName, nowMs = Date.now(
   // let the server decide (the rules check the 10-minute limit with the server's own time).
   if (st === 'notFound' || st === 'used') throw new PairingError(st);
   const batch = writeBatch(fb.db);
-  batch.update(codeRef, { used: true, usedBy: uid, usedAt: serverTimestamp() });
+  // The code is deleted in the same atomic write that adds this phone (single use, and used codes
+  // don't sit in Firestore forever showing the farm id).
+  batch.delete(codeRef);
   batch.update(farmRef(fb, data.farmId), {
     [`devices.${uid}`]: { name, addedAt: serverTimestamp(), addedBy: data.createdBy, code },
   });
