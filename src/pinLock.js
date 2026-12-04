@@ -18,14 +18,46 @@ export function getPinHash() {
 // endlessly (Hisaab unlock and the new "current PIN" step in Settings). After 5 wrong tries,
 // wait 30 s, doubling each further wrong try (max 15 min). Kept in localStorage so restarting
 // the app does not reset it.
+//
+// The wait counts REAL time, not the phone's clock (sec2 #5): moving the clock forward used to
+// skip it. Saved: { n, left, seen, id } = wrong tries, ms of lock still to wait, wall time of the
+// last save (info only), and an id for this lock. Time passes only while the app runs, measured
+// with performance.now() (monotonic, ignores clock changes). After a restart the saved `left`
+// carries on from where it was: time while the app was closed is not counted, because the wall
+// clock there cannot be trusted. Moving the clock back or forward never shortens the wait.
+// Old { n, until } data (earlier versions) is read once as left = until - now, at most 15 min.
 const FAIL_KEY = 'dd_pin_fails';
 const MAX_FREE_TRIES = 5;
-function readFails() {
+const MAX_WAIT_MS = 15 * 60000;
+function monoNow() {
   try {
-    const v = JSON.parse(localStorage.getItem(FAIL_KEY) || '{}');
-    return { n: v.n || 0, until: v.until || 0 };
+    if (globalThis.performance && typeof globalThis.performance.now === 'function') return globalThis.performance.now();
   } catch {
-    return { n: 0, until: 0 };
+    /* ignore */
+  }
+  return Date.now();
+}
+// This app session's anchor for the current lock: { id, mono0, left0 }.
+let session = null;
+function newId() {
+  return Math.random().toString(36).slice(2, 10);
+}
+function readFails(now) {
+  try {
+    const v = JSON.parse(localStorage.getItem(FAIL_KEY) || '{}') || {};
+    const n = Number(v.n) || 0;
+    if ('left' in v) {
+      const left = Math.min(Math.max(Number(v.left) || 0, 0), MAX_WAIT_MS);
+      return { n, left, id: typeof v.id === 'string' ? v.id : '' };
+    }
+    if (v.until) {
+      // pre-sec2 format: absolute lock end by the wall clock
+      const left = Math.min(Math.max((Number(v.until) || 0) - now, 0), MAX_WAIT_MS);
+      return { n, left, id: '' };
+    }
+    return { n, left: 0, id: '' };
+  } catch {
+    return { n: 0, left: 0, id: '' };
   }
 }
 function writeFails(v) {
@@ -36,17 +68,28 @@ function writeFails(v) {
     /* ignore */
   }
 }
-/** Seconds the user must still wait before the next PIN try (0 = may try now). */
-const MAX_WAIT_MS = 15 * 60000;
-export function pinWaitSeconds(now = Date.now()) {
-  const f = readFails();
-  let left = (Number(f.until) || 0) - now;
-  // Clock moved back (auto time fix): never wait longer than the longest lock. The lock end is
-  // pulled in AND saved, so the wait counts down from here instead of showing 15 min forever.
-  if (left > MAX_WAIT_MS) {
-    left = MAX_WAIT_MS;
-    writeFails({ n: f.n, until: now + MAX_WAIT_MS });
+function startLock(n, left, now, mono) {
+  const id = newId();
+  session = { id, mono0: mono, left0: left };
+  writeFails({ n, left, seen: now, id });
+}
+/** Seconds the user must still wait before the next PIN try (0 = may try now).
+ *  `now` is the wall clock (only saved as info); `mono` a monotonic clock in ms (tests). */
+export function pinWaitSeconds(now = Date.now(), mono = monoNow()) {
+  const f = readFails(now);
+  if (!(f.left > 0)) {
+    session = null;
+    return 0;
   }
+  if (!f.id || !session || session.id !== f.id) {
+    // A lock from an earlier run of the app (or old data): resume it from its saved `left`.
+    startLock(f.n, f.left, now, mono);
+    return Math.ceil(f.left / 1000);
+  }
+  const elapsed = Math.max(0, mono - session.mono0);
+  const left = Math.max(0, session.left0 - elapsed);
+  writeFails({ n: f.n, left, seen: now, id: f.id });
+  if (left <= 0) session = null;
   return left > 0 ? Math.ceil(left / 1000) : 0;
 }
 
@@ -84,11 +127,16 @@ export async function verifyPin(pin) {
     }
     return true;
   }
-  const f = readFails();
+  const now = Date.now();
+  const f = readFails(now);
   const n = f.n + 1;
   const extra = n - MAX_FREE_TRIES;
-  const until = extra > 0 ? Date.now() + Math.min(30000 * 2 ** (extra - 1), MAX_WAIT_MS) : 0;
-  writeFails({ n, until });
+  const left = extra > 0 ? Math.min(30000 * 2 ** (extra - 1), MAX_WAIT_MS) : 0;
+  if (left > 0) startLock(n, left, now, monoNow());
+  else {
+    session = null;
+    writeFails({ n, left: 0, seen: now, id: '' });
+  }
   return false;
 }
 
