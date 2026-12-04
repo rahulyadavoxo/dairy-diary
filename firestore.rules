@@ -23,6 +23,10 @@ rules_version = '2';
 //      atomic write that consumes a valid, unexpired, unused pairing code of that farm.
 //    * Only the owner can remove other devices; any non-owner device may remove itself;
 //      the owner device can never be removed. A device may rename only its own entry.
+//    * Only the owner (farmId == uid) makes pairing codes, and a code stops working as soon as
+//      the phone that made it is no longer in devices.
+//    * Only the owner changes the money settings in settings/* (upiId, milkRatePaise,
+//      paneerRatePaise, autoBill). The auto-bill server uses the Admin SDK (rules don't apply).
 //    * Everything else is denied.
 // =====================================================================================
 
@@ -52,6 +56,15 @@ service cloud.firestore {
     function isMember(farmId) {
       return signedIn() && exists(farmPath(farmId))
         && request.auth.uid in get(farmPath(farmId)).data.devices;
+    }
+
+    function isFarmOwner(farmId) {
+      return signedIn() && request.auth.uid == farmId;
+    }
+
+    // settings keys that decide where money goes / how much: owner's phone only.
+    function moneyKeys() {
+      return ['upiId', 'milkRatePaise', 'paneerRatePaise', 'autoBill'];
     }
 
     function validName(n) {
@@ -103,7 +116,6 @@ service cloud.firestore {
         let entry = after[uid];
         let code = entry.code;
         let pc = get(codePath(code)).data;
-        let pcAfter = getAfter(codePath(code)).data;
         return signedIn()
           && onlyDevicesChange()
           && dd.addedKeys().hasOnly([uid]) && dd.addedKeys().size() == 1
@@ -116,8 +128,12 @@ service cloud.firestore {
           && pc.used == false
           && request.time < pc.createdAt + codeTtl()
           && entry.addedBy == pc.createdBy
-          && pcAfter.used == true
-          && pcAfter.usedBy == uid;
+          // the phone that made the code must still be in this farm (a removed phone's codes die)
+          && pc.createdBy in resource.data.devices
+          // consumed in the same write: deleted (current app) or marked used (older app versions)
+          && (!existsAfter(codePath(code))
+              || (getAfter(codePath(code)).data.used == true
+                  && getAfter(codePath(code)).data.usedBy == uid));
       }
 
       // Owner removes any non-owner device; a non-owner device may remove itself.
@@ -154,9 +170,21 @@ service cloud.firestore {
       allow delete: if false;
 
       // ------------------------------------------------------------ farm data
+      // A helper phone may write settings (ring times, delivery format, dairy name, bills-sent
+      // mark...) but never touch the money keys. No deletes of settings docs by helpers.
+      function helperSettingsWrite() {
+        return request.resource != null
+          && ((resource == null && !request.resource.data.keys().hasAny(moneyKeys()))
+              || (resource != null
+                  && !request.resource.data.diff(resource.data).affectedKeys().hasAny(moneyKeys())));
+      }
+
       match /{coll}/{rest=**} {
-        allow read, write: if coll in ['customers', 'days', 'payments', 'settings']
+        allow read: if coll in ['customers', 'days', 'payments', 'settings']
           && isMember(farmId);
+        allow write: if coll in ['customers', 'days', 'payments', 'settings']
+          && isMember(farmId)
+          && (coll != 'settings' || isFarmOwner(farmId) || helperSettingsWrite());
       }
 
       // WhatsApp auto-bill keys (Nov 2026): only the owner's own account (farmId == uid).
@@ -182,20 +210,28 @@ service cloud.firestore {
 
     // ---------------------------------------------------------------- pairing codes
     match /pairingCodes/{code} {
-      // Any signed-in phone may look up ONE code it was told (no listing/enumeration).
-      allow get: if signedIn();
+      // Any signed-in phone may look up ONE code it was told (no listing/enumeration), but only
+      // while it is unused and unexpired; a missing code reads as "not found". The farm's owner
+      // and the phone that made it can always read it.
+      allow get: if signedIn()
+        && (resource == null
+            || (resource.data.used == false && request.time < resource.data.createdAt + codeTtl())
+            || request.auth.uid == resource.data.farmId
+            || request.auth.uid == resource.data.createdBy);
       allow list: if false;
 
-      // An authorized device creates a fresh code for its own farm.
+      // Only the owner's phone creates a fresh code for its own farm.
       allow create: if code.matches('^[0-9]{6}$')
         && request.resource.data.keys().hasOnly(['farmId', 'createdBy', 'createdAt', 'used'])
         && request.resource.data.farmId is string
         && isMember(request.resource.data.farmId)
+        && request.auth.uid == request.resource.data.farmId
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.createdAt == request.time
         && request.resource.data.used == false;
 
-      // The joining phone consumes the code — only together with adding itself to the farm.
+      // OLDER app versions consume the code by marking it used — only together with adding
+      // themselves to the farm. (The current app deletes it instead, see delete below.)
       allow update: if signedIn()
         && resource.data.used == false
         && request.time < resource.data.createdAt + codeTtl()
@@ -206,8 +242,17 @@ service cloud.firestore {
         && !(request.auth.uid in get(farmPath(resource.data.farmId)).data.devices)
         && getAfter(farmPath(resource.data.farmId)).data.devices[request.auth.uid].code == code;
 
-      // A device of the farm may cancel / clean up that farm's codes.
-      allow delete: if isMember(resource.data.farmId);
+      // Delete:
+      //  * the farm owner, or the phone that made the code (while still a member), cancels or
+      //    cleans up codes (used or expired too);
+      //  * the joining phone deletes it in the same batch that adds itself to the farm.
+      allow delete: if signedIn() && (
+        (isMember(resource.data.farmId)
+          && (request.auth.uid == resource.data.farmId || request.auth.uid == resource.data.createdBy))
+        || (resource.data.used == false
+          && request.time < resource.data.createdAt + codeTtl()
+          && !(request.auth.uid in get(farmPath(resource.data.farmId)).data.devices)
+          && getAfter(farmPath(resource.data.farmId)).data.devices[request.auth.uid].code == code));
     }
 
     // Everything else (including the old top-level collections) is closed.

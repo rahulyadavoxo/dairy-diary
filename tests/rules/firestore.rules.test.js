@@ -146,16 +146,17 @@ describe.skipIf(!HOST)('firestore.rules (emulator)', () => {
       expect(farmId).toBe(OWNER);
       const farm = (await getDoc(doc(ownerCtx().firestore(), 'farms', OWNER))).data();
       expect(farm.devices[PHONE2]).toMatchObject({ name: 'Bhaiya ka phone', addedBy: OWNER, code });
-      const pc = (await getDoc(doc(ownerCtx().firestore(), 'pairingCodes', code))).data();
-      expect(pc).toMatchObject({ used: true, usedBy: PHONE2 });
+      // sec2 #6: the code is deleted in the join batch
+      const pc = await getDoc(doc(ownerCtx().firestore(), 'pairingCodes', code));
+      expect(pc.exists()).toBe(false);
       await assertSucceeds(getDocs(collection(anonCtx(PHONE2).firestore(), 'farms', OWNER, 'customers')));
     });
-    it('a joined (non-owner) phone can also create codes', async () => {
+    it('sec2 #2: a joined (non-owner) phone can NOT create codes', async () => {
       await addPhone(PHONE2);
-      const code = await createPairingCode(fbOf(anonCtx(PHONE2)), OWNER, PHONE2);
-      await joinFarm(fbOf(anonCtx(PHONE3)), PHONE3, code, 'Third');
-      const farm = (await getDoc(doc(ownerCtx().firestore(), 'farms', OWNER))).data();
-      expect(farm.devices[PHONE3].addedBy).toBe(PHONE2);
+      await expect(createPairingCode(fbOf(anonCtx(PHONE2)), OWNER, PHONE2)).rejects.toBeInstanceOf(PairingError);
+      await assertFails(
+        setDoc(doc(anonCtx(PHONE2).firestore(), 'pairingCodes', '232323'), { farmId: OWNER, createdBy: PHONE2, createdAt: serverTimestamp(), used: false }),
+      );
     });
     it('stranger cannot create a code, nor one with a client timestamp or bad id', async () => {
       const st = anonCtx(STRANGER).firestore();
@@ -188,7 +189,8 @@ describe.skipIf(!HOST)('firestore.rules (emulator)', () => {
     });
     it('a code works only once', async () => {
       await addPhone(PHONE2, '666666');
-      await expect(joinFarm(fbOf(anonCtx(PHONE3)), PHONE3, '666666', 'Y')).rejects.toMatchObject({ reason: 'used' });
+      // sec2 #6: the used code is gone, so it reads as not found
+      await expect(joinFarm(fbOf(anonCtx(PHONE3)), PHONE3, '666666', 'Y')).rejects.toMatchObject({ reason: 'notFound' });
       const db = anonCtx(PHONE3).firestore();
       const b = fsMod.writeBatch(db);
       b.update(doc(db, 'farms', OWNER), { [`devices.${PHONE3}`]: { name: 'Y', addedAt: serverTimestamp(), addedBy: OWNER, code: '666666' } });
@@ -240,10 +242,70 @@ describe.skipIf(!HOST)('firestore.rules (emulator)', () => {
       await expect(joinFarm(fbOf(anonCtx(PHONE2)), PHONE2, '000001', 'X')).rejects.toBeInstanceOf(PairingError);
       await expect(joinFarm(fbOf(anonCtx(PHONE2)), PHONE2, '000001', 'X')).rejects.toMatchObject({ reason: 'notFound' });
     });
-    it('members can delete (cancel) their farm codes; strangers cannot', async () => {
+    it('the owner can delete (cancel) farm codes; strangers and other phones cannot', async () => {
+      await addPhone(PHONE2, '101010');
       await seedCode('121212');
       await assertFails(fsMod.deleteDoc(doc(anonCtx(STRANGER).firestore(), 'pairingCodes', '121212')));
+      await assertFails(fsMod.deleteDoc(doc(anonCtx(PHONE2).firestore(), 'pairingCodes', '121212')));
       await assertSucceeds(fsMod.deleteDoc(doc(ownerCtx().firestore(), 'pairingCodes', '121212')));
+    });
+
+    // ----------------------------------------------------------- sec2 #4 / #6
+    it('sec2 #4: a code made by a phone that was removed no longer works', async () => {
+      await addPhone(PHONE2, '202020');
+      await seedCode('212121', { createdBy: PHONE2 }); // made while PHONE2 could still make codes
+      await removeDevice(fbOf(ownerCtx()), OWNER, PHONE2);
+      await expect(joinFarm(fbOf(anonCtx(PHONE3)), PHONE3, '212121', 'Friend')).rejects.toMatchObject({ reason: 'denied' });
+      const farm = (await getDoc(doc(ownerCtx().firestore(), 'farms', OWNER))).data();
+      expect(farm.devices[PHONE3]).toBeUndefined();
+    });
+    it('sec2 #4: a code made by a phone that is still a member works', async () => {
+      await addPhone(PHONE2, '202020');
+      await seedCode('222333', { createdBy: PHONE2 });
+      await assertSucceeds(joinFarm(fbOf(anonCtx(PHONE3)), PHONE3, '222333', 'Friend'));
+    });
+    it('sec2 #6: older app versions can still join by marking the code used', async () => {
+      await seedCode('303030');
+      const db = anonCtx(PHONE2).firestore();
+      const b = fsMod.writeBatch(db);
+      b.update(doc(db, 'pairingCodes', '303030'), { used: true, usedBy: PHONE2, usedAt: serverTimestamp() });
+      b.update(doc(db, 'farms', OWNER), { [`devices.${PHONE2}`]: { name: 'Old app', addedAt: serverTimestamp(), addedBy: OWNER, code: '303030' } });
+      await assertSucceeds(b.commit());
+      // ...and the used code is no longer readable by other phones
+      await assertFails(getDoc(doc(anonCtx(STRANGER).firestore(), 'pairingCodes', '303030')));
+      await assertSucceeds(getDoc(doc(ownerCtx().firestore(), 'pairingCodes', '303030')));
+    });
+    it('sec2 #6: codes are readable only while unused and unexpired; a missing code reads as not found', async () => {
+      await seedCode('404040');
+      await seedCode('414141', { ageMs: 11 * 60 * 1000 });
+      await seedCode('424242', { used: true });
+      const st = anonCtx(STRANGER).firestore();
+      await assertSucceeds(getDoc(doc(st, 'pairingCodes', '404040')));
+      await assertFails(getDoc(doc(st, 'pairingCodes', '414141')));
+      await assertFails(getDoc(doc(st, 'pairingCodes', '424242')));
+      const missing = await assertSucceeds(getDoc(doc(st, 'pairingCodes', '434343')));
+      expect(missing.exists()).toBe(false);
+      // the owner still sees its own expired code and can clean it up
+      await assertSucceeds(getDoc(doc(ownerCtx().firestore(), 'pairingCodes', '414141')));
+      await assertSucceeds(fsMod.deleteDoc(doc(ownerCtx().firestore(), 'pairingCodes', '414141')));
+    });
+    it('sec2 #6: a phone cannot delete a code without joining in the same write', async () => {
+      await seedCode('505050');
+      await assertFails(fsMod.deleteDoc(doc(anonCtx(STRANGER).firestore(), 'pairingCodes', '505050')));
+      // nor delete it while adding someone else
+      const db = anonCtx(STRANGER).firestore();
+      const b = fsMod.writeBatch(db);
+      b.delete(doc(db, 'pairingCodes', '505050'));
+      b.update(doc(db, 'farms', OWNER), { [`devices.friend`]: { name: 'F', addedAt: serverTimestamp(), addedBy: OWNER, code: '505050' } });
+      await assertFails(b.commit());
+    });
+    it('sec2 #6: an expired code cannot be deleted-and-joined', async () => {
+      await seedCode('515151', { ageMs: 11 * 60 * 1000 });
+      const db = anonCtx(PHONE2).firestore();
+      const b = fsMod.writeBatch(db);
+      b.delete(doc(db, 'pairingCodes', '515151'));
+      b.update(doc(db, 'farms', OWNER), { [`devices.${PHONE2}`]: { name: 'X', addedAt: serverTimestamp(), addedBy: OWNER, code: '515151' } });
+      await assertFails(b.commit());
     });
   });
 
@@ -295,6 +357,53 @@ describe.skipIf(!HOST)('firestore.rules (emulator)', () => {
     it('a stranger cannot remove or rename anything', async () => {
       await assertFails(removeDevice(fbOf(anonCtx(STRANGER)), OWNER, PHONE2));
       await assertFails(updateDoc(doc(anonCtx(STRANGER).firestore(), 'farms', OWNER), { [`devices.${PHONE2}.name`]: 'x' }));
+    });
+  });
+
+  // ------------------------------------------------------------- sec2 #1 money settings
+  describe('settings/main money keys are owner-only', () => {
+    beforeEach(async () => {
+      await seedFarm();
+      await addPhone(PHONE2, '717171');
+      await env.withSecurityRulesDisabled(async (ctx) => {
+        await setDoc(doc(ctx.firestore(), 'farms', OWNER, 'settings', 'main'), {
+          upiId: 'papa@okaxis', milkRatePaise: 6000, paneerRatePaise: 40000, farmName: 'Yadav Dairy',
+          autoBill: { enabled: false, day: 1, time: '09:00' }, totalsPinHash: 'old',
+        });
+      });
+    });
+    const main = (db) => doc(db, 'farms', OWNER, 'settings', 'main');
+    it('a helper phone cannot change upiId, rates or autoBill', async () => {
+      const p2 = anonCtx(PHONE2).firestore();
+      await assertFails(setDoc(main(p2), { upiId: 'thief@ybl' }, { merge: true }));
+      await assertFails(setDoc(main(p2), { milkRatePaise: 1 }, { merge: true }));
+      await assertFails(setDoc(main(p2), { paneerRatePaise: 1 }, { merge: true }));
+      await assertFails(setDoc(main(p2), { autoBill: { enabled: true, day: 2, time: '10:00' } }, { merge: true }));
+      await assertFails(updateDoc(main(p2), { 'autoBill.enabled': true }));
+      await assertFails(updateDoc(main(p2), { upiId: deleteField() }));
+      await assertFails(fsMod.deleteDoc(main(p2)));
+      await assertFails(setDoc(main(p2), { farmName: 'x' })); // full overwrite would drop upiId
+    });
+    it('a helper phone cannot create settings/main with money keys', async () => {
+      await env.withSecurityRulesDisabled(async (ctx) => fsMod.deleteDoc(main(ctx.firestore())));
+      const p2 = anonCtx(PHONE2).firestore();
+      await assertFails(setDoc(main(p2), { upiId: 'thief@ybl' }, { merge: true }));
+      await assertSucceeds(setDoc(main(p2), { ringNight: '22:00', ringMorning: '08:00' }, { merge: true }));
+    });
+    it('a helper phone can still write the other settings the app writes', async () => {
+      const p2 = anonCtx(PHONE2).firestore();
+      await assertSucceeds(setDoc(main(p2), { ringNight: '21:30', ringMorning: '07:30' }, { merge: true }));
+      await assertSucceeds(setDoc(main(p2), { deliveryFormat: 'split' }, { merge: true }));
+      await assertSucceeds(setDoc(main(p2), { morningUntil: '12:00' }, { merge: true }));
+      await assertSucceeds(setDoc(main(p2), { farmName: 'Yadav Dairy 2', phone: '98' }, { merge: true }));
+      await assertSucceeds(setDoc(main(p2), { billsSentForMonth: '2026-11' }, { merge: true }));
+      await assertSucceeds(setDoc(main(p2), { totalsPinHash: deleteField() }, { merge: true }));
+      await assertSucceeds(setDoc(doc(p2, 'farms', OWNER, 'settings', 'history'), { v: fsMod.increment(1), at: Date.now() }, { merge: true }));
+    });
+    it('the owner phone can change them', async () => {
+      const own = ownerCtx().firestore();
+      await assertSucceeds(setDoc(main(own), { upiId: 'new@okaxis', milkRatePaise: 6200, paneerRatePaise: 42000 }, { merge: true }));
+      await assertSucceeds(setDoc(main(own), { autoBill: { enabled: true, day: 3, time: '09:00' } }, { merge: true }));
     });
   });
 });
