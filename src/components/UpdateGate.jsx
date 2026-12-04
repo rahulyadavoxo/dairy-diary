@@ -3,7 +3,7 @@
 // Checked on start, on resume (1 min throttle), every 10 min while open, and when internet returns.
 // An update found by the 10-min check or internet-back is held until the next resume (or start),
 // so it never jumps over half-typed work; start and resume lock at once.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { useLang } from '../i18n.js';
 import { setBackOwner } from '../backStack.js';
@@ -203,8 +203,10 @@ export default function UpdateGate({ children, api = real, native = Capacitor.is
 
   // While the wall is up it owns the Android Back button: the app hidden underneath must not
   // close a form / open a popup / switch tab. Back just sends the app to the background.
+  // Layout effect (v1.10.77): taken in the same commit that shows the wall, so a Back press right
+  // after the wall appears can never reach the hidden app (a passive effect may run a frame later).
   const shown = !!upd;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!shown) return undefined;
     return setBackOwner(() => {
       try {
