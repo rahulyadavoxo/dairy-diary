@@ -6,8 +6,8 @@ import { useLang } from '../i18n.js';
 import { computeMonth, sortByDue, isPaidRow, withLaterPayments, leftOf } from '../billing.js';
 import { getPinHash, verifyPin, pinWaitSeconds } from '../pinLock.js';
 import { preGenerateBillPhotos } from '../billPreGen.js';
-import { fmtQty, monthDates, rupees, todayISO, monthOf, addMonths } from '../format.js';
-import BillSender, { shouldPromptBills } from './BillSender.jsx';
+import { fmtQty, monthDates, rupees, todayISO, monthOf, addMonths, dmy } from '../format.js';
+import BillSender, { shouldPromptBills, autoSentAsk, cronStale } from './BillSender.jsx';
 import BillPhotos from './BillPhotos.jsx';
 import MonthNav from '../components/MonthNav.jsx';
 import { matchesQuery } from './Register.jsx';
@@ -173,10 +173,20 @@ export default function Hisaab({ fb, customers, days, payments, settings, month,
       <header className="screen-head">
         <h1>{t('hisaabTitle')}</h1>
         <MonthNav month={month} setMonth={setMonth} minMonth={firstDeliveryMonth(days)} />
+        {/* fix-money2 D: the auto-bill cron stopped (GitHub switched it off) -> say so every day */}
+        {cronStale(settings) && (
+          <p className="card warn small" data-testid="autobill-cron-stale">
+            {t('autoBillCronStale').replace('{d}', dmy(new Date(Number(settings.autoBill.cronAt) + 330 * 60000).toISOString().slice(0, 10), lang))}
+          </p>
+        )}
         {shouldPromptBills(settings) && (
           <div className="card warn">
             <p><b>{t('waBillsTitle')}</b></p>
             <p className="small">{t('waBillsIntro')}</p>
+            {/* fix-money2 A: some went already from the server; the sender skips them */}
+            {settings.autoBill && settings.autoBill.lastRun && settings.autoBill.lastRun.month === addMonths(monthOf(todayISO()), -1) && Number(settings.autoBill.lastRun.sent) > 0 && (
+              <p className="small" data-testid="banner-auto-sent">{t('waAutoSentSkipped').replace('{n}', settings.autoBill.lastRun.sent)}</p>
+            )}
             <button type="button" className="btn whatsapp big" onClick={() => setSending(addMonths(monthOf(todayISO()), -1))}>
               {t('sendBills')}
             </button>
@@ -186,7 +196,12 @@ export default function Hisaab({ fb, customers, days, payments, settings, month,
           <button
             type="button"
             className="btn small icon-only"
-            onClick={() => setSending(month)}
+            data-testid="wa-bills-icon"
+            onClick={() => {
+              // fix-money2 A: auto-bill already sent this month -> ask first (the sender skips them)
+              if (autoSentAsk(settings, month) && !window.confirm(t('waAutoSentAsk'))) return;
+              setSending(month);
+            }}
             aria-label={t('waBillsShort')}
             title={t('waBillsShort')}
           >

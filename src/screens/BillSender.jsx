@@ -10,7 +10,7 @@ import { renderBillImage, billFileName, billFingerprint } from '../billImage.js'
 import { validWaNumber, sendBillToWhatsApp, isShareCancel } from '../waShare.js';
 import WaDirectHelp from '../components/WaDirectHelp.jsx';
 import { getCachedPhoto, putCachedPhoto } from '../billCache.js';
-import { saveSettings, markHandSent } from '../db.js';
+import { saveSettings, markHandSent, watchWaRun } from '../db.js';
 import { addMonths, addDays, monthOf, todayISO, monthName, rupees, dmy } from '../format.js';
 import { dayFilled } from '../reminders.js';
 
@@ -25,18 +25,49 @@ const AFTER = 'after:';
 const END = AFTER;
 export const CHAIN_SECONDS = 3;
 
-export function shouldPromptBills(settings, today = todayISO()) {
+/** fix-money2 D: the auto-bill server (GitHub cron) writes autoBill.cronAt about once an hour.
+ *  Older than a day while auto-bill is on = the cron is off (GitHub disables scheduled workflows
+ *  of a quiet public repo after 60 days) -> bills will NOT go automatically. No cronAt yet =
+ *  unknown (older server), never "stale". */
+export const CRON_STALE_MS = 24 * 3600 * 1000;
+export function cronStale(settings, nowMs = Date.now()) {
+  const ab = (settings && settings.autoBill) || {};
+  const at = Number(ab.cronAt) || 0;
+  return !!(ab.enabled && ab.connected && at > 0 && nowMs - at > CRON_STALE_MS);
+}
+
+export function shouldPromptBills(settings, today = todayISO(), nowMs = Date.now()) {
   if (today.slice(8, 10) !== '01' || settings.billsSentForMonth === monthOf(today)) return false;
   // fix-bills #2: auto-bill on (and connected) -> the server sends last month; the hand banner
   // would send the same bills twice. It comes back only when the server's run for last month
-  // stopped with an error (bad token, everyone failed) and is not done.
+  // stopped with an error (bad token, everyone failed) and is not done, when some sends are
+  // uncertain (fix-money2 C), or when the server is not running at all (fix-money2 D).
+  // The hand sender then skips everyone the server already sent (fix-money2 A).
   const ab = settings.autoBill || {};
   if (ab.enabled && ab.connected) {
+    if (cronStale(settings, nowMs)) return true;
     const lr = ab.lastRun || {};
-    return lr.month === addMonths(monthOf(today), -1) && !!lr.error && !lr.done;
+    return lr.month === addMonths(monthOf(today), -1) && ((!!lr.error && !lr.done) || Number(lr.uncertain) > 0);
   }
   return true;
 }
+
+/** fix-money2 A: Hisaab's WhatsApp icon asks first when auto-bill already handled `month`
+ *  (doneMonth reached it, or the last run sent some of its bills). */
+export function autoSentAsk(settings, month, today = todayISO()) {
+  const ab = (settings && settings.autoBill) || {};
+  if (!ab.enabled && !ab.connected) return false;
+  if (!(month < monthOf(today))) return false; // the server only sends finished months
+  if (ab.doneMonth && ab.doneMonth >= month) return true;
+  const lr = ab.lastRun || {};
+  return lr.month === month && Number(lr.sent) > 0;
+}
+
+/** fix-money2 A: ids the server already sent (waRuns/{month}.sent) and ids whose send is
+ *  uncertain (timed out after the request left; maybe delivered). */
+export const autoSentIds = (run) => new Set(Object.keys((run && run.sent) || {}));
+export const uncertainIds = (run) =>
+  new Set(Object.keys((run && run.uncertain) || {}).filter((id) => !(run.sent && run.sent[id]) && !(run.manual && run.manual[id])));
 
 /** fix-bills #3: hand sends of a FINISHED month are recorded for the auto-bill server while
  *  auto-bill is on, so it skips those customers. */
@@ -130,6 +161,42 @@ export default function BillSender({ fb, customers, days, payments, settings, mo
   }
   const sessionPast = session.current.past;
   const saved = session.current.saved;
+  // fix-money2 A: the server's run log for this month. Customers it already sent are skipped here
+  // (the hand banner / WhatsApp icon used to send them a second bill). undefined = still loading.
+  const ab0 = (settings && settings.autoBill) || {};
+  const watchRun = isPastMonth && !!(ab0.enabled || ab0.connected || ab0.doneMonth);
+  const [waRun, setWaRun] = useState(() => (watchRun ? undefined : null));
+  const [waRunErr, setWaRunErr] = useState(false);
+  const fbRef = useRef(fb);
+  fbRef.current = fb;
+  const farmKey = fb && fb.farmId;
+  useEffect(() => {
+    if (!watchRun) {
+      setWaRun(null);
+      return undefined;
+    }
+    let got = false;
+    const fail = () => {
+      setWaRunErr(true);
+      setWaRun((r) => (r === undefined ? null : r));
+    };
+    // offline / slow: don't hold the sender forever, but say the check could not be made
+    const timer = setTimeout(() => !got && fail(), 8000);
+    const stop = watchWaRun(fbRef.current, billMonth, (d) => {
+      got = true;
+      setWaRunErr(false);
+      setWaRun(d || {});
+    }, () => {
+      got = true;
+      fail();
+    });
+    return () => {
+      clearTimeout(timer);
+      stop();
+    };
+  }, [farmKey, billMonth, watchRun]);
+  const autoSent = useMemo(() => autoSentIds(waRun), [waRun]);
+  const unsureIds = useMemo(() => uncertainIds(waRun), [waRun]);
   const res = useMemo(
     () => {
       // later payments count on the bill (a customer who already paid is not asked for it again)
@@ -152,8 +219,11 @@ export default function BillSender({ fb, customers, days, payments, settings, mo
     // A frozen customer stays in place even if the row no longer qualifies (e.g. paid meanwhile);
     // only a deleted customer (no row) drops out. Its id stays in the frozen order, so the
     // position (kept by customer id, below) never shifts onto the wrong customer.
-    return order.current.map((id) => byId.get(id)).filter(Boolean);
-  }, [res, billMonth, saved]);
+    // fix-money2 A: already sent by the auto-bill server -> not offered again
+    return order.current.map((id) => byId.get(id)).filter((r) => r && !autoSent.has(r.customerId));
+  }, [res, billMonth, saved, autoSent]);
+  const autoSkipped = res.rows.filter((r) => autoSent.has(r.customerId)).length;
+  const unsureCount = res.rows.filter((r) => unsureIds.has(r.customerId)).length;
   // The position is a customer ID, not a number (recheck NEW-4): when an EARLIER customer is
   // deleted during sending, the current one stays current and nobody is skipped.
   const [curId, setCurId] = useState(() => {
@@ -339,6 +409,20 @@ export default function BillSender({ fb, customers, days, payments, settings, mo
     onClose();
   };
 
+  if (waRun === undefined) {
+    return (
+      <div className="screen">
+        <header className="screen-head">
+          <button type="button" className="btn small ghost" onClick={onClose}>
+            ← {t('back')}
+          </button>
+          <h1>{t('waBillsTitle')}</h1>
+        </header>
+        <p className="muted small" data-testid="wa-run-loading">{t('loading')}</p>
+      </div>
+    );
+  }
+
   if (targets.length === 0) {
     return (
       <div className="screen">
@@ -348,7 +432,11 @@ export default function BillSender({ fb, customers, days, payments, settings, mo
           </button>
           <h1>{t('waBillsTitle')}</h1>
         </header>
-        <p className="empty">{t('noActivity')}</p>
+        {autoSkipped > 0 ? (
+          <p className="empty" data-testid="wa-auto-sent-all">{t('waAutoSentAll')}</p>
+        ) : (
+          <p className="empty">{t('noActivity')}</p>
+        )}
       </div>
     );
   }
@@ -474,6 +562,13 @@ export default function BillSender({ fb, customers, days, payments, settings, mo
         <p className="muted small">
           {monthName(billMonth, lang)} · {t('sendBills')}
         </p>
+        {autoSkipped > 0 && (
+          <p className="card small" data-testid="wa-auto-sent">{t('waAutoSentSkipped').replace('{n}', autoSkipped)}</p>
+        )}
+        {unsureCount > 0 && (
+          <p className="card warn small" data-testid="wa-uncertain">{t('waUncertainCount').replace('{n}', unsureCount)}</p>
+        )}
+        {waRunErr && <p className="card warn small" data-testid="wa-run-err">{t('waAutoCheckFailed')}</p>}
       </header>
       <div className="card">
         <h2>
@@ -483,6 +578,7 @@ export default function BillSender({ fb, customers, days, payments, settings, mo
         <p>
           <b className={leftOf(row) > 0 ? 'due' : 'clear'}>{rupees(leftOf(row))}</b>
         </p>
+        {unsureIds.has(row.customerId) && <p className="error small" data-testid="wa-uncertain-one">{t('waUncertainOne')}</p>}
         {imgUrl ? (
           <img src={imgUrl} alt={row.customer.name} className="bill-preview-img" />
         ) : imgErr ? (
