@@ -529,7 +529,7 @@ describe('#13 PIN lock hides amounts in the rows too', () => {
 describe('#18 blank rate keeps the old rate', () => {
   it('saving with an empty milk-rate box does not write milkRatePaise: 0', () => {
     const fb = mkFb();
-    render(wrap(<Settings fb={fb} user={{ uid: 'u1', email: 'o@x.in' }} settings={settings} displayName="x" setDisplayName={() => {}} online farm={null} farmId="f" />));
+    render(wrap(<Settings fb={fb} user={{ uid: 'f', email: 'o@x.in' }} settings={settings} displayName="x" setDisplayName={() => {}} online farm={null} farmId="f" />));
     fireEvent.change(screen.getByLabelText(en.milkRate), { target: { value: '' } });
     fireEvent.change(screen.getByLabelText(en.paneerRate), { target: { value: '420.5' } });
     window.confirm = () => true; // rate change asks first (no PIN set)
@@ -975,7 +975,7 @@ describe('1.10.13 ring times from Settings', () => {
   });
   it('Settings saves the ring times for every phone', () => {
     const fb = mkFb();
-    render(wrap(<Settings fb={fb} user={{ uid: 'u1', email: 'o@x.in' }} settings={settings} displayName="x" setDisplayName={() => {}} online farm={null} farmId="f" />));
+    render(wrap(<Settings fb={fb} user={{ uid: 'f', email: 'o@x.in' }} settings={settings} displayName="x" setDisplayName={() => {}} online farm={null} farmId="f" />));
     const night = screen.getByLabelText(new RegExp(en.ringNightLabel));
     expect(night.value).toBe('22:00');
     fireEvent.change(night, { target: { value: '21:00' } });
@@ -994,7 +994,7 @@ describe('1.10.15: Settings Saved/Save button and PIN for rates / UPI', () => {
   });
   const S = { milkRatePaise: 6000, paneerRatePaise: 40000, farmName: 'Shiv', upiId: 'shiv9939@ybl', phone: '' };
   const mount = (fb) =>
-    render(wrap(<Settings fb={fb} user={{ uid: 'u1', email: 'o@x.in' }} settings={S} displayName="Rahul" setDisplayName={() => {}} online farm={null} farmId="f" />));
+    render(wrap(<Settings fb={fb} user={{ uid: 'f', email: 'o@x.in' }} settings={S} displayName="Rahul" setDisplayName={() => {}} online farm={null} farmId="f" />));
   const settingsWrite = (fb) => fb.writes.find((x) => x.path === 'farms/f/settings/main');
 
   it('nothing changed: white "✓ Saved"; a change turns it into the green Save', () => {

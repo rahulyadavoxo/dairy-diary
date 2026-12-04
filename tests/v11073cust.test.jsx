@@ -289,7 +289,7 @@ describe('1 + 2: import review', () => {
 
 describe('rate lock: Settings rate save waits for old history', () => {
   const base = { milkRatePaise: 6000, paneerRatePaise: 40000, farmName: 'X', phone: '1', upiId: '' };
-  const S = (fb, histOk) => wrap(<Settings fb={fb} user={{ uid: 'u' }} settings={base} displayName="Bhai" setDisplayName={() => {}} online={false} farm={null} farmId="f" customers={[c1]} days={{ '2026-07-01': { entries: { c1: { milkL: 1 } } } }} histOk={histOk} />);
+  const S = (fb, histOk) => wrap(<Settings fb={fb} user={{ uid: 'f' }} settings={base} displayName="Bhai" setDisplayName={() => {}} online={false} farm={null} farmId="f" customers={[c1]} days={{ '2026-07-01': { entries: { c1: { milkL: 1 } } } }} histOk={histOk} />);
   const settingsWrites = (fb) => fb.writes.filter((x) => x.path === 'farms/f/settings/main').map((x) => x.data);
   it('histOk false: rate change refused with a message, no PIN/confirm, nothing written', async () => {
     const conf = vi.spyOn(window, 'confirm').mockReturnValue(true);

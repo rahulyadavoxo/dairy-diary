@@ -86,7 +86,7 @@ function mkFb() {
 }
 const settingsWrites = (fb) => fb.writes.filter((x) => x.path === 'farms/f/settings/main').map((x) => x.data);
 const S = (fb, settings) => (
-  <Settings fb={fb} user={{ uid: 'u' }} settings={settings} displayName="Bhai" setDisplayName={() => {}} online={false} farm={null} farmId="f" />
+  <Settings fb={fb} user={{ uid: 'f' }} settings={settings} displayName="Bhai" setDisplayName={() => {}} online={false} farm={null} farmId="f" />
 );
 
 describe('N1 rate boxes compare by value', () => {
@@ -304,21 +304,20 @@ describe('N5 Back button while the Update screen is up', () => {
 
 // ---------------------------------------------------------------- N6
 describe('N6 PIN wait after a big clock jump back counts down', () => {
-  it('lock end is pulled in to now+15 min and saved', () => {
+  // sec2 #5: the wait now counts real (monotonic) time; old { n, until } data is read once as
+  // "until - now, at most 15 min" and then counts down with the monotonic clock.
+  it('old lock end far ahead is pulled in to 15 min and counts down in real time', () => {
     const now = Date.now();
     localStorage.setItem('dd_pin_fails', JSON.stringify({ n: 9, until: now + 24 * 3600e3 }));
-    expect(pinWaitSeconds(now)).toBe(900);
-    expect(JSON.parse(localStorage.getItem('dd_pin_fails'))).toEqual({ n: 9, until: now + 900e3 });
-    expect(pinWaitSeconds(now + 20 * 60e3)).toBe(0);
-    localStorage.setItem('dd_pin_fails', JSON.stringify({ n: 9, until: now + 24 * 3600e3 }));
-    expect(pinWaitSeconds(now)).toBe(900);
-    expect(pinWaitSeconds(now + 5 * 60e3)).toBe(600);
+    expect(pinWaitSeconds(now, 0)).toBe(900);
+    expect(JSON.parse(localStorage.getItem('dd_pin_fails'))).toMatchObject({ n: 9, left: 900e3 });
+    expect(pinWaitSeconds(now, 5 * 60e3)).toBe(600);
+    expect(pinWaitSeconds(now + 20 * 60e3, 20 * 60e3)).toBe(0);
   });
-  it('a normal wait is not rewritten', () => {
+  it('a normal old wait keeps its length', () => {
     const now = Date.now();
-    const raw = JSON.stringify({ n: 6, until: now + 30e3 });
-    localStorage.setItem('dd_pin_fails', raw);
-    expect(pinWaitSeconds(now)).toBe(30);
-    expect(localStorage.getItem('dd_pin_fails')).toBe(raw);
+    localStorage.setItem('dd_pin_fails', JSON.stringify({ n: 6, until: now + 30e3 }));
+    expect(pinWaitSeconds(now, 0)).toBe(30);
+    expect(JSON.parse(localStorage.getItem('dd_pin_fails'))).toMatchObject({ n: 6, left: 30e3 });
   });
 });

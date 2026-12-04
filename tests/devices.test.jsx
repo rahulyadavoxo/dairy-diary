@@ -124,6 +124,7 @@ function fakeFb({ codes = {}, failCommit = null } = {}) {
       const ops = [];
       return {
         update: (ref, data) => ops.push(['update', ref.path, data]),
+        delete: (ref) => ops.push(['delete', ref.path]),
         commit: async () => {
           if (failCommit) throw failCommit;
           writes.push(...ops);
@@ -149,12 +150,12 @@ function fakeFb({ codes = {}, failCommit = null } = {}) {
 }
 
 describe('joinFarm / createPairingCode (client logic)', () => {
-  it('joins with a valid code: consumes the code and adds only itself, atomically', async () => {
+  it('joins with a valid code: deletes the code and adds only itself, atomically', async () => {
     const { fb, writes } = fakeFb({ codes: { '123456': { farmId: 'own', createdBy: 'own', createdAt: NOW - 60e3, used: false } } });
     const farmId = await joinFarm(fb, 'newUid', '123 456', ' Bhaiya ', NOW);
     expect(farmId).toBe('own');
     expect(writes).toEqual([
-      ['update', 'pairingCodes/123456', { used: true, usedBy: 'newUid', usedAt: 'SERVER_TS' }],
+      ['delete', 'pairingCodes/123456'],
       ['update', 'farms/own', { 'devices.newUid': { name: 'Bhaiya', addedAt: 'SERVER_TS', addedBy: 'own', code: '123456' } }],
     ]);
   });
