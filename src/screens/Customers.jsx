@@ -337,7 +337,9 @@ export function CustomerForm({ fb, initial, nextOrder, onDone, days, settings, c
     const today0 = todayISO();
     // Only a pause that is STILL running keeps its old start. An old, finished pause (1-5 Oct) with
     // just a new Until would re-open from 1 Oct and mark every day since as paused.
-    if (f.pauseFrom && f.pauseFrom < today0 && !(pauseRunning(initial, today0) && f.pauseFrom === initial.pauseFrom)) return fail(t('pausePast'));
+    // Checked only when the pause itself was edited: an untouched old pause (ended last month) must
+    // not block saving a new phone / rate / deactivate for that customer.
+    if (pauseEdited && f.pauseFrom && f.pauseFrom < today0 && !(pauseRunning(initial, today0) && f.pauseFrom === initial.pauseFrom)) return fail(t('pausePast'));
     if (f.pauseTo && f.pauseTo < today0 && f.pauseTo !== ((initial && initial.pauseTo) || '')) return fail(t('pausePast'));
     const badQty = (v) => v !== '' && v != null && (!Number.isFinite(Number(v)) || Number(v) < 0);
     if (badQty(f.usualMorningL) || badQty(f.usualEveningL)) return fail(t('qtyInvalid'));

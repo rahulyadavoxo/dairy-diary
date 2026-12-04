@@ -37,7 +37,8 @@ export function deliveredFor(en, session) {
 export function dayComplete(en, c) {
   if (!en || en.skip) return false;
   // only the morning saved so far: comes back for the evening (not for a once-a-day customer)
-  if (en.half && (takesTwice(c) || emptyHalf(en))) return false;
+  // (an evening already recorded wins over a stale half flag from an offline morning save)
+  if (en.half && !((Number(en.milkEveningL) || 0) > 0) && (takesTwice(c) || emptyHalf(en))) return false;
   const m = Number(en.milkMorningL) || 0;
   const e = Number(en.milkEveningL) || 0;
   // paneer only, no milk yet: still on the milk round (v1.10.21)
@@ -547,7 +548,12 @@ function DeliveryRound({ fb, customers, days, settings, displayName, onBack, dat
     }
     // money #6: keep the milk rate this day was saved at (a mid-day rate change must not reprice the morning)
     const entry = normaliseEntry(c, { ...merged, milkRatePaise: prev.milkRatePaise, paneerRatePaise: prev.paneerRatePaise, skip: false, note: prev.note || '' }, settings);
-    saveEntries(fb, date, { [c.id]: entry }, displayName, { [c.id]: saved[c.id] });
+    // Which round this save owns (two phones, one offline, must not wipe each other's round):
+    // the split morning round owns only the morning; after the morning time, with the morning
+    // already recorded and unchanged, the card only records the evening.
+    const own = roundOnly ? 'morning'
+      : split && morningDone(prev) && Number(entry.milkMorningL) === (Number(prev.milkMorningL) || 0) ? 'evening' : undefined;
+    saveEntries(fb, date, { [c.id]: entry }, displayName, { [c.id]: saved[c.id] }, own);
     const item = { id: c.id, m: entry.milkMorningL, e: entry.half === 'morning' ? null : entry.milkEveningL, p: entry.paneerKg || 0, total: entry.milkL };
     if (!deliveredFor(entry, session) && !((entry.paneerKg || 0) > 0)) {
       // Nothing delivered in this round (0 L): move on instead of showing the same customer forever.
@@ -569,8 +575,10 @@ function DeliveryRound({ fb, customers, days, settings, displayName, onBack, dat
   const markAbsent = (c) => {
     if (dayChanged()) return;
     if (roundOnly && twice(c)) {
-      // only the morning: a whole-day skip would also block the evening
-      deliver(c, { milkMorningL: 0, paneerKg: 0 });
+      // only the morning: a whole-day skip would also block the evening.
+      // Paneer already recorded for the day stays (Absent is about milk only).
+      const pv = saved[c.id] || {};
+      deliver(c, { milkMorningL: 0, paneerKg: Number(pv.paneerKg) || 0 });
       return;
     }
     // A once-a-day customer has no other round: Absent in the morning round = Absent for the day
@@ -586,9 +594,10 @@ function DeliveryRound({ fb, customers, days, settings, displayName, onBack, dat
       return;
     }
     const prev = saved[c.id] || {};
-    const entry = normaliseEntry(c, { milkMorningL: 0, milkEveningL: 0, paneerKg: 0, skip: true, milkRatePaise: prev.milkRatePaise, note: prev.note || '' }, settings);
+    // Absent = no milk; paneer already recorded for the day (and its rate) is kept, not wiped.
+    const entry = normaliseEntry(c, { milkMorningL: 0, milkEveningL: 0, paneerKg: Number(prev.paneerKg) || 0, paneerRatePaise: prev.paneerRatePaise, skip: true, milkRatePaise: prev.milkRatePaise, note: prev.note || '' }, settings);
     saveEntries(fb, date, { [c.id]: entry }, displayName, { [c.id]: saved[c.id] });
-    const item = { id: c.id, m: 0, e: 0, p: 0, total: 0, absent: true };
+    const item = { id: c.id, m: 0, e: 0, p: entry.paneerKg || 0, total: 0, absent: true };
     if (review) setHistory((h) => h.map((x, i) => (i === review.pos ? item : x)));
     else {
       setDoneNow((d) => ({ ...d, [c.id]: { base: saved[c.id] || null } }));
@@ -631,7 +640,7 @@ function DeliveryRound({ fb, customers, days, settings, displayName, onBack, dat
       now[c.id] = { base: saved[c.id] || null };
     });
     if (Object.keys(rows).length) {
-      saveEntries(fb, date, rows, displayName, saved);
+      saveEntries(fb, date, rows, displayName, saved, roundOnly ? 'morning' : undefined);
       setDoneNow((d) => ({ ...d, ...now }));
       setAllUsual(snap);
     }

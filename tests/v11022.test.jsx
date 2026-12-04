@@ -7,7 +7,8 @@ describe('1.10.22 two phones / offline phone never overwrite each other', () => 
     // 1.10.73: milk fields are one unit (any change writes all of them); a new entry is written whole
     expect(entryChanges({ milkMorningL: 1, milkEveningL: 0, note: '' }, { milkMorningL: 1, milkEveningL: 1, note: '' })).toEqual({ milkMorningL: 1, milkEveningL: 1 });
     expect(entryChanges({ milkMorningL: 1, note: '' }, { milkMorningL: 1, note: 'x' })).toEqual({ note: 'x' });
-    expect(entryChanges(undefined, { milkMorningL: 1, milkEveningL: 0, skip: false, note: '', milkRatePaise: null })).toEqual({ milkMorningL: 1, milkEveningL: 0, skip: false, note: '', milkRatePaise: null });
+    // fx-reg2: a new entry leaves out an empty note / rate / paneer (another phone may have them)
+    expect(entryChanges(undefined, { milkMorningL: 1, milkEveningL: 0, skip: false, note: '', milkRatePaise: null })).toEqual({ milkMorningL: 1, milkEveningL: 0, skip: false });
     expect(entryChanges(undefined, { milkL: 0, milkMorningL: 0, skip: false })).toEqual({ milkL: 0, milkMorningL: 0, skip: false });
     expect(entryChanges({ milkL: 2 }, { milkL: 2 })).toEqual({});
     expect(entryChanges({ active: true }, { active: false })).toEqual({ active: false });

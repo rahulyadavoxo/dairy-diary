@@ -121,7 +121,7 @@ export function listenAll(fb, handlers) {
       const days = {};
       const pending = {};
       qs.docs.forEach((d) => {
-        days[d.id] = d.data();
+        days[d.id] = fixDayDoc(d.data());
         if (d.metadata.hasPendingWrites) pending[d.id] = true;
       });
       liveDays = days;
@@ -143,7 +143,7 @@ export function listenAll(fb, handlers) {
     const take = (dq, pq) => {
       oldDays = {};
       dq.docs.forEach((d) => {
-        oldDays[d.id] = d.data();
+        oldDays[d.id] = fixDayDoc(d.data());
       });
       oldPays = pq.docs.map((d) => ({ id: d.id, ...d.data(), _pending: d.metadata.hasPendingWrites }));
       oldReady = true;
@@ -392,30 +392,73 @@ const emptyVal = (v) => v == null || v === 0 || v === '' || v === false;
 const sameVal = (a, b) => Object.is(a, b) || (emptyVal(a) && emptyVal(b));
 
 /** Only the fields of `next` that differ from `base` (the entry the editor started from).
- *  undefined / null / 0 / '' / false count as the same "empty" value. */
+ *  undefined / null / 0 / '' / false count as the same "empty" value.
+ *  own (optional): 'morning' | 'evening' = this save is one delivery round and owns only that
+ *  session's milk field. The other session's field is never written by it (unless it really
+ *  changed against a known base), so two phones recording the two rounds of the same day (one
+ *  of them offline) both keep their milk. Billing uses morning + evening, never a stale milkL. */
 const MILK_FIELDS = ['milkL', 'milkMorningL', 'milkEveningL', 'half', 'skip'];
+// On a brand-new entry these are left out when empty: the other phone may already have recorded
+// paneer / a note / a rate snapshot for this day, and a 0 / '' / null here is just "not given".
+const NEW_OPTIONAL = ['paneerKg', 'paneerRatePaise', 'note', 'milkRatePaise'];
 
-export function entryChanges(base, next) {
-  // New entry on this phone: write every field, zeros and nulls included, so a merge with an
-  // entry the other phone already created can't leave a mix of both (lost litres, stale half).
-  if (!base) return { ...(next || {}) };
+export function entryChanges(base, next, own) {
+  next = next || {};
+  const ownField = own === 'morning' ? 'milkMorningL' : own === 'evening' ? 'milkEveningL' : null;
+  const other = own === 'morning' ? 'milkEveningL' : own === 'evening' ? 'milkMorningL' : null;
+  if (!base) {
+    // New entry on this phone (the day may still exist on the server, written by another phone).
+    const out = {};
+    for (const k of Object.keys(next)) {
+      const v = next[k];
+      if (NEW_OPTIONAL.includes(k) && emptyVal(v)) continue;
+      if (own) {
+        if (k === other) continue; // never write the other round's milk (as 0) on a new entry
+        // "Evening left": only the morning round sets it, only an evening / whole-day save clears it
+        if (k === 'half' && own === 'morning' && v !== 'morning') continue;
+      }
+      out[k] = v;
+    }
+    // milkL of a one-round entry = that round (billing adds the other round from the server copy)
+    if (ownField && ownField in out && !out.skip) out.milkL = Math.max(0, Number(out[ownField]) || 0);
+    return out;
+  }
   const out = {};
-  for (const k of Object.keys(next || {})) if (!sameVal(base[k], next[k])) out[k] = next[k];
+  for (const k of Object.keys(next)) if (!sameVal(base[k], next[k])) out[k] = next[k];
   // The milk fields are one unit: if any changed, write all of them (consistent day total).
-  if (MILK_FIELDS.some((k) => k in out)) MILK_FIELDS.forEach((k) => { if (k in next) out[k] = next[k]; });
+  // A one-round save leaves the other round's field alone when it did not change it.
+  if (MILK_FIELDS.some((k) => k in out)) MILK_FIELDS.forEach((k) => { if (k in next && !(k === other && !(k in out))) out[k] = next[k]; });
   return out;
+}
+
+/** An entry whose evening is recorded is never "evening left": a morning-only save from a phone
+ *  that had not seen the evening yet (offline) may land after it and leave half: 'morning'. */
+export function fixHalf(en) {
+  if (en && en.half === 'morning' && !en.skip && (Number(en.milkEveningL) || 0) > 0) return { ...en, half: null };
+  return en;
+}
+function fixDayDoc(d) {
+  if (!d || !d.entries) return d;
+  let changed = false;
+  const entries = {};
+  for (const [cid, en] of Object.entries(d.entries)) {
+    entries[cid] = fixHalf(en);
+    if (entries[cid] !== en) changed = true;
+  }
+  return changed ? { ...d, entries } : d;
 }
 
 /** Save several register rows for one date. rows: { [customerId]: entry }
  *  bases (optional): { [customerId]: entry as it was when the user started editing }. When given,
  *  only the fields the user actually changed are written, so two phones (or a phone that was
- *  offline) editing different fields of the same customer's day don't overwrite each other. */
-export function saveEntries(fb, date, rows, editorName, bases) {
+ *  offline) editing different fields of the same customer's day don't overwrite each other.
+ *  own (optional): 'morning' | 'evening' - a one-round save (see entryChanges). */
+export function saveEntries(fb, date, rows, editorName, bases, own) {
   const { fsMod } = fb;
   const now = Date.now();
   const entries = {};
   for (const [cid, e] of Object.entries(rows)) {
-    const part = bases ? entryChanges(bases[cid], e) : e;
+    const part = bases ? entryChanges(bases[cid], e, own) : e;
     // Nothing changed for an entry that already exists: skip it. But a NEW all-zero entry
     // (0 L / didn't take) must still be created - "entry exists, no milk" is what shows the ✕
     // in the calendar and counts the customer as filled for the day (lock, Edit this day).
@@ -427,6 +470,8 @@ export function saveEntries(fb, date, rows, editorName, bases) {
   // Invalidate cached bill photos for this month (they'll regenerate)
   const month = date.slice(0, 7);
   for (const cid of Object.keys(rows)) deleteCachedPhoto(cid, month);
+  // setDoc + merge: only the fields in `entries` are written, every other field of the day (and of
+  // each entry) already on the server stays as it is.
   const done = log(
     fsMod.setDoc(
       fdoc(fb, 'days', date),

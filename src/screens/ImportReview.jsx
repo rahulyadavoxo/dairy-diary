@@ -7,7 +7,7 @@ import { useMemo, useState, useEffect, useRef } from 'react';
 import { saveFeedback } from '../feedback.js';
 import { useLang } from '../i18n.js';
 import { saveEntries, deleteEntry } from '../db.js';
-import { normaliseEntry, emptyHalf } from '../entry.js';
+import { normaliseEntry, emptyHalf, pastRateSnapshot } from '../entry.js';
 import { sortCustomers } from './RegisterView.jsx';
 import { OCT_IMPORT, IMPORT_DATES, parseImportValue } from '../octoberImport.js';
 import { dmy, todayISO, addDays } from '../format.js';
@@ -171,6 +171,12 @@ function CustomerDays({ fb, customer, regName, days, settings, displayName, onDo
         const split = parsed && parsed.milkMorningL != null && parsed.milkL === n
           ? { milkMorningL: parsed.milkMorningL, milkEveningL: parsed.milkEveningL }
           : { milkL: n, milkMorningL: null, milkEveningL: null };
+        // A day new in the app (or with no rate snapshot): the rate of that time, from the
+        // customer's nearby entries, not today's rate.
+        const okR = (v) => typeof v === 'number' && v > 0;
+        const snap = pastRateSnapshot(customer, days, d, todayISO());
+        const mRate = prev && okR(prev.milkRatePaise) ? prev.milkRatePaise : snap.milkRatePaise;
+        const pRate = prev && okR(prev.paneerRatePaise) ? prev.paneerRatePaise : snap.paneerRatePaise;
         saveEntries(
           fb,
           d,
@@ -184,8 +190,8 @@ function CustomerDays({ fb, customer, regName, days, settings, displayName, onDo
                 paneerKg: prev ? prev.paneerKg || 0 : 0,
                 skip: false,
                 note: prev ? prev.note || '' : '',
-                milkRatePaise: prev ? prev.milkRatePaise : null,
-                paneerRatePaise: prev ? prev.paneerRatePaise : null,
+                milkRatePaise: mRate,
+                paneerRatePaise: pRate,
               },
               settings,
             ),

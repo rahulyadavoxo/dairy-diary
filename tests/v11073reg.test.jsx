@@ -134,7 +134,9 @@ describe('#7 Absent after Back keeps the saved morning', () => {
     render(wrap(<Delivery {...props(fb, [twice], { deliveryFormat: 'split', morningUntil: '00:00' }, days)} />));
     tap(screen.getByText('← ' + en.deliveryEditLast));
     tap(screen.getByText(en.absent));
-    const e = lastEntry(fb, 'c1');
+    // fx-reg2: the evening-only save no longer re-sends the unchanged morning (it could overwrite
+    // a newer morning from another phone): check the entry as merged on the server.
+    const e = { ...days[T].entries.c1, ...lastEntry(fb, 'c1') };
     expect(e.skip).toBeFalsy();
     expect(e).toMatchObject({ milkMorningL: 1, milkEveningL: 0, milkL: 1 });
   });
