@@ -67,6 +67,8 @@ export default function DayEditor({ fb, customers, days, pendingDays = {}, setti
   const bases = useRef({}); // cid -> saved entry when its edit started (only changed fields are written)
   const timer = useRef(null);
   const ctx = useRef({});
+  const flashT = useRef(null);
+  useEffect(() => () => clearTimeout(flashT.current), []);
 
   const pickSession = (s) => {
     setSession(s);
@@ -147,7 +149,8 @@ export default function DayEditor({ fb, customers, days, pendingDays = {}, setti
       return n;
     });
     setFlash(navigator.onLine ? t('saved') : t('savedOffline'));
-    setTimeout(() => setFlash(''), 2500);
+    clearTimeout(flashT.current);
+    flashT.current = setTimeout(() => setFlash(''), 2500);
   };
 
 
