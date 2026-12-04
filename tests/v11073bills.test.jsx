@@ -282,10 +282,12 @@ describe('#8 moving the send day earlier while auto-bill is on', () => {
     fireEvent.click(screen.getByTestId('autobill-save'));
     return db.saveSettings.mock.calls[0][1].autoBill;
   };
-  it('day 10 -> 3 on 6 Nov: October is NOT sent late', () => {
+  it('day 10 -> 3 on 6 Nov: October is NOT skipped (v1.10.77, it goes out at the next run)', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-11-06T06:00:00Z'));
-    expect(save({ autoBill: { enabled: true, day: 10, time: '09:00', connected: true } }, 3)).toMatchObject({ day: 3, doneMonth: '2026-10' });
+    const ab = save({ autoBill: { enabled: true, day: 10, time: '09:00', connected: true } }, 3);
+    expect(ab.day).toBe(3);
+    expect(ab.doneMonth).toBeUndefined();
   });
   it('the old day had already come (run due anyway): nothing skipped', () => {
     vi.useFakeTimers({ toFake: ['Date'] });

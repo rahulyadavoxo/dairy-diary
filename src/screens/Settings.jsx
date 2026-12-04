@@ -511,14 +511,13 @@ export function AutoBillCard({ fb, settings, isOwner = true, waApi = WA_API }) {
     // Only these three: connected/display/lastRun belong to the server (merge keeps them).
     // Turned on after this month's send day has passed: last month is NOT sent late all at once.
     const ab = { enabled: f.enabled, day, time };
-    // fix-bills #8: also when auto-bill is ALREADY on and the day/time moves earlier than today:
-    // skip last month only if the OLD setting would not have sent it yet (else the run is due anyway).
-    if (f.enabled && (!cur.enabled || day !== base.day || time !== base.time)) {
+    // v1.10.77: only when auto-bill is newly TURNED ON. If it was already on and only the day/time
+    // moves, last month's bills were still going to be sent, so they are not skipped (moving the
+    // day earlier than today sends them at the next run instead of losing the whole month).
+    if (f.enabled && !cur.enabled) {
       const now = new Date();
-      const doneM = cur.doneMonth || null;
-      const due = dueBillMonth(ab, now, doneM);
-      const oldDue = cur.enabled ? dueBillMonth({ enabled: true, day: base.day, time: base.time }, now, doneM) : null;
-      if (due && !oldDue && istParts(now).day > day) ab.doneMonth = due;
+      const due = dueBillMonth(ab, now, cur.doneMonth || null);
+      if (due && istParts(now).day > day) ab.doneMonth = due;
     }
     saveSettings(fb, { autoBill: ab });
     setF({ enabled: f.enabled, day, time });
